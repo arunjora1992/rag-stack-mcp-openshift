@@ -1,0 +1,155 @@
+version: "3.9"
+
+services:
+  ollama:
+    image: ollama-gpu
+    build:
+      context: .
+      dockerfile: Dockerfile.ollama.gpu
+    restart: unless-stopped
+    ports:
+      - "11434:11434" 
+    volumes:
+      - ollama:/root/.ollama
+    environment:
+      - OLLAMA_HOST=0.0.0.0
+      - OLLAMA_KEEP_ALIVE=24h
+#    deploy:
+#      resources:
+#        reservations:
+#          devices:
+#            - driver: nvidia
+#              count: all
+#              capabilities: [gpu]
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: qdrant
+    restart: unless-stopped
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+    volumes:
+      - qdrant:/qdrant/storage
+
+  rag-api:
+    build: ./rag-api
+    container_name: rag-api
+    restart: unless-stopped
+    depends_on:
+      - ollama
+      - qdrant
+    environment:
+      - OLLAMA_URL=${OLLAMA_URL:-http://ollama:11434}
+      - QDRANT_URL=${QDRANT_URL:-http://qdrant:6333}
+      - DEFAULT_COLLECTION=${DEFAULT_COLLECTION:-nihilcv}
+      - GENERATION_MODEL=${GENERATION_MODEL:-mistral:7b}
+      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-nomic-embed-text}
+      - MAX_CHARS=${MAX_CHARS:-1200}
+      - OVERLAP=${OVERLAP:-150}
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./rag-api/app/uploads:/app/uploads
+
+  # Proxy that mimics minimal Ollama endpoints and injects RAG context always
+  rag-proxy:
+    build: ./proxy-api
+    container_name: rag-proxy
+    restart: unless-stopped
+    depends_on:
+      - rag-api
+    environment:
+      - OLLAMA_UPSTREAM=http://ollama:11434
+      - RAG_API=http://rag-api:8000/query
+      - GENERATION_MODEL=${GENERATION_MODEL:-mistral:7b}
+      - DEBUG=true
+    ports:
+      - "11435:11434"   # expose proxy as an Ollama-like API on host 11435
+
+#  open-webui:
+#    image: ghcr.io/open-webui/open-webui:ollama
+#    build:
+#      context: .
+#      dockerfile: Dockerfile.openwebui
+#    container_name: open-webui
+#    restart: unless-stopped
+#    depends_on:
+#      - rag-proxy
+#    environment:
+#     # Point WebUI to the RAG proxy instead of direct Ollama => ALWAYS RAG
+#      - OLLAMA_BASE_URL=http://rag-proxy:11434
+#     # Comment the above and uncomment below to switch back to vanilla Ollama
+#     # - OLLAMA_BASE_URL=http://ollama:11434
+#    ports:
+#      - "3000:8080"
+#    volumes:
+#      - open-webui:/app/backend/data
+#      - /var/www/html/auth/kubeconfig:/app/backend/data/kubeconfig
+
+  mcp-proxy:
+    image: python:3.11
+    build:
+      context: .
+      dockerfile: Dockerfile.python
+    volumes:
+      - ./k8s_mcp_server.py:/app/k8s_mcp_server.py
+      - /var/www/html/auth/kubeconfig:/root/.kube/config:ro
+    command: uvx mcpo --port 8001 -- uv run /app/k8s_mcp_server.py
+    ports:
+      - "8001:8001"
+    dns:
+      - 10.0.10.204      # Openshift resolver
+      - 8.8.8.8          # Internet resolver
+    dns_search:
+      - ocp.local            # ensures short names like api.lab.ocp.local resolve properly
+
+    extra_hosts:
+      - "api.lab.ocp.local:10.0.10.204"
+      - "api-int.lab.ocp.local:10.0.10.204"
+      - "oauth-openshift.apps.lab.ocp.local:10.0.10.204"
+      - "console-openshift-console.apps.lab.ocp.local:10.0.10.204"
+
+
+  open-webui:
+    image: ghcr.io/open-webui/open-webui:ollama
+    build:
+      context: .
+      dockerfile: Dockerfile.openwebui
+    container_name: open-webui
+    restart: unless-stopped
+    depends_on:
+      - rag-proxy
+      - mcp-proxy
+    environment:
+      # Always use RAG proxy endpoint
+      - OLLAMA_BASE_URL=http://rag-proxy:11434
+  #    - WEBUI_AUTH="true"
+      - MCP_SERVERS='{"openshift":{"url":"http://mcp-proxy:8001"}}'
+      # Register the MCP server for OpenShift (runs inside same container)
+      #- MCP_SERVERS={"openshift":{"command":"python3","args":["/app/k8s_mcp_server.py"]}}
+
+    ports:
+      - "3000:8080"
+
+    volumes:
+      - open-webui:/app/backend/data
+      - /var/www/html/auth/kubeconfig:/root/.kube/config:ro
+      - /root/rag-stack/k8s_mcp_server.py:/app/k8s_mcp_server.py:ro
+
+    dns:
+      - 10.0.10.204      # Openshift resolver
+      - 8.8.8.8          # Internet resolver
+    dns_search:
+      - ocp.local            # ensures short names like api.lab.ocp.local resolve properly
+
+    extra_hosts:
+      - "api.lab.ocp.local:10.0.10.204"
+      - "api-int.lab.ocp.local:10.0.10.204"
+      - "oauth-openshift.apps.lab.ocp.local:10.0.10.204"
+      - "console-openshift-console.apps.lab.ocp.local:10.0.10.204"
+
+volumes:
+  ollama:
+  qdrant:
+  open-webui:

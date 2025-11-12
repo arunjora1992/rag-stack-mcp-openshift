@@ -1,0 +1,22 @@
+FROM ghcr.io/open-webui/open-webui:ollama
+
+# Install oc CLI
+USER root
+#RUN curl -L https://mirror.openshift.com/pub/openshift-v4/clients/ocp/latest/openshift-client-linux.tar.gz \
+#    | tar xz -C /usr/local/bin/ oc
+
+# Install dependencies
+RUN apt-get update && apt-get install -y curl procps vim
+
+CMD pip3 install frontmatter mcp uvx
+
+RUN curl -L http://10.0.10.204:8088/openshift-client-linux.tar.gz \
+    | tar xz -C /usr/local/bin/ oc
+
+#COPY entrypoint.sh /entrypoint.sh
+
+#RUN chmod +x /entrypoint.sh
+
+#ENTRYPOINT ["/entrypoint.sh"]
+
+USER root

@@ -1,0 +1,35 @@
+import os
+import httpx
+from fastapi import FastAPI, Body
+from fastapi.responses import JSONResponse
+
+# Mimic minimal Ollama API and inject RAG context always by calling rag-api/query
+RAG_API = os.getenv("RAG_API", "http://rag-api:8000")
+OLLAMA_UPSTREAM = os.getenv("OLLAMA_UPSTREAM", "http://ollama:11434")
+GENERATION_MODEL = os.getenv("GENERATION_MODEL", "mistral:7b")
+
+app = FastAPI(title="RAG Ollama Proxy", version="1.0")
+
+@app.get("/api/tags")
+async def tags():
+    # Pretend we have the generation model available
+    return {"models": [{"name": GENERATION_MODEL}]}
+
+@app.post("/api/embeddings")
+async def embeddings(payload: dict = Body(...)):
+    # Pass-through to real Ollama embeddings so clients can vectorize if needed
+    async with httpx.AsyncClient(timeout=None) as client:
+        r = await client.post(f"{OLLAMA_UPSTREAM}/api/embeddings", json=payload)
+    return JSONResponse(status_code=r.status_code, content=r.json())
+
+@app.post("/api/generate")
+async def generate(payload: dict = Body(...)):
+    # Expect {"model": "...", "prompt": "...", "stream": false}
+    question = payload.get("prompt", "")
+    # Ask RAG API for an augmented answer
+    async with httpx.AsyncClient(timeout=None) as client:
+        r = await client.post(f"{RAG_API}/query", json={"question": question, "top_k": 5, "max_context_chars": 6000})
+        r.raise_for_status()
+        data = r.json()
+    # Return in Ollama-compatible shape
+    return {"model": payload.get("model", GENERATION_MODEL), "created_at": "", "response": data.get("answer", ""), "done": True}

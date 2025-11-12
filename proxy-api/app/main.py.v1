@@ -1,0 +1,217 @@
+from fastapi import FastAPI, Request
+from fastapi.responses import StreamingResponse, JSONResponse
+import aiohttp
+import asyncio
+import json
+import os
+import logging
+
+app = FastAPI(title="RAG Proxy")
+
+# -------------------------
+# Environment / Config
+# -------------------------
+OLLAMA_URL = os.getenv("OLLAMA_UPSTREAM", "http://ollama:11434").rstrip("/")
+# IMPORTANT: point to the FULL endpoint (…/query)
+RAG_API = os.getenv("RAG_API", "http://rag-api:8000/query").rstrip("/")
+DEBUG = os.getenv("DEBUG", "false").lower() == "true"
+
+logging.basicConfig(
+    level=logging.DEBUG if DEBUG else logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+)
+logger = logging.getLogger("rag-proxy")
+
+HTTP_TIMEOUT = aiohttp.ClientTimeout(total=600)
+
+
+# -------------------------
+# Utilities
+# -------------------------
+async def get_rag_context(question: str) -> str:
+    """
+    Call RAG API and extract context. Adds rich diagnostics so we can see
+    status, content-type, and a preview of the body if anything goes wrong.
+    """
+    try:
+        async with aiohttp.ClientSession(timeout=HTTP_TIMEOUT) as session:
+            async with session.post(
+                RAG_API,
+                json={"question": question},
+                headers={"Content-Type": "application/json"},
+            ) as resp:
+                ctype = resp.headers.get("Content-Type", "")
+                text = await resp.text()
+
+                if resp.status != 200:
+                    logger.warning(
+                        f"[RAG] Non-200 status: {resp.status} | ctype={ctype} | body_preview={text[:400]!r}"
+                    )
+                    return ""
+
+                # Try strict JSON first
+                try:
+                    data = json.loads(text)
+                except json.JSONDecodeError:
+                    # Log full diagnostics then bail
+                    logger.exception(
+                        f"[RAG] JSON decode failed | ctype={ctype} | body_preview={text[:400]!r}"
+                    )
+                    return ""
+
+                # Accept several possible schemas
+                context = ""
+                if isinstance(data, dict):
+                    if data.get("context"):
+                        context = data["context"]
+                    elif data.get("answer"):
+                        context = data["answer"]
+                    elif isinstance(data.get("sources"), list):
+                        context = "\n".join(
+                            s.get("text", "") for s in data["sources"] if s.get("text")
+                        )
+                    elif isinstance(data.get("documents"), list):
+                        context = "\n".join(
+                            d.get("content", "") for d in data["documents"] if d.get("content")
+                        )
+
+                sources = []
+                if isinstance(data, dict) and isinstance(data.get("sources"), list):
+                    sources = [s.get("source") for s in data["sources"] if s.get("source")]
+
+                logger.info(
+                    f"[RAG] Context length: {len(context)} | sources={sources}"
+                )
+                if DEBUG and context:
+                    logger.debug(f"[RAG] Context preview:\n{context[:500]}")
+                return context
+    except asyncio.TimeoutError:
+        logger.warning("[RAG] lookup failed: timeout")
+    except Exception as e:
+        logger.exception(f"[RAG] lookup failed: {e}")
+
+    return ""
+
+
+async def forward_ollama_chat(payload: dict, stream: bool) -> StreamingResponse | JSONResponse:
+    url = f"{OLLAMA_URL}/api/chat"
+    async with aiohttp.ClientSession(timeout=HTTP_TIMEOUT if not stream else aiohttp.ClientTimeout(total=None)) as session:
+        async with session.post(url, json=payload) as resp:
+            ctype = resp.headers.get("Content-Type", "")
+
+            if "application/x-ndjson" in ctype:
+                async def ndjson_gen():
+                    try:
+                        async for chunk in resp.content:
+                            if not chunk:
+                                break
+                            yield chunk
+                    except Exception as e:
+                        logger.warning(f"[STREAM] error: {e}")
+                return StreamingResponse(ndjson_gen(), media_type="application/x-ndjson")
+
+            # Non-stream JSON
+            text = await resp.text()
+            try:
+                data = json.loads(text)
+            except json.JSONDecodeError:
+                logger.warning(f"[OLLAMA] JSON decode failed | ctype={ctype} | body_preview={text[:400]!r}")
+                # Return raw text to help debugging
+                return JSONResponse({"raw": text, "content_type": ctype}, status_code=200)
+            return JSONResponse(data)
+
+
+# -------------------------
+# Endpoints
+# -------------------------
+@app.post("/api/chat")
+async def chat(request: Request):
+    body = await request.json()
+    messages = body.get("messages", [])
+    stream = body.get("stream", True)
+    model = body.get("model")  # honor client-specified model if provided
+
+    if not messages:
+        return JSONResponse({"error": "No messages provided"}, status_code=400)
+
+    # Extract latest user message
+    user_msg = next((m.get("content", "") for m in reversed(messages) if m.get("role") == "user"), "")
+
+    # Retrieve context from RAG
+    context = await get_rag_context(user_msg)
+
+    # Inject context
+    if context:
+        # Put context right before the user's message to keep chat history intact
+        messages.append({
+            "role": "system",
+            "content": (
+                "Use the following retrieved context to answer accurately. "
+                "If information is missing in the context, say that you don't have it.\n\n"
+                f"Context:\n{context}"
+            ),
+        })
+    else:
+        logger.warning("[RAG] No context found — using base LLM response.")
+
+    payload = {
+        "model": model or "mistral:7b",
+        "messages": messages,
+        "stream": stream,
+    }
+    return await forward_ollama_chat(payload, stream=stream)
+
+
+@app.get("/api/tags")
+async def tags():
+    # Minimal tag list; Open WebUI will use this to show the model
+    # If you prefer the real list, you can proxy to OLLAMA_URL/api/tags instead.
+    model = "mistral:7b"
+    return {
+        "models": [
+            {
+                "name": model,
+                "model": model,
+                "modified_at": "2025-01-01T00:00:00Z",
+                "details": {
+                    "format": "gguf",
+                    "family": "llama",
+                    "parameter_size": "7B",
+                    "quantization_level": "Q4_K_M",
+                },
+            }
+        ]
+    }
+
+
+@app.get("/api/version")
+async def version():
+    return {
+        "version": "rag-proxy-bridge-1.1",
+        "ollama_url": OLLAMA_URL,
+        "rag_api": RAG_API,
+        "debug": DEBUG,
+    }
+
+
+# Simple debug helpers
+@app.get("/debug/env")
+async def debug_env():
+    return {
+        "OLLAMA_UPSTREAM": OLLAMA_URL,
+        "RAG_API": RAG_API,
+        "DEBUG": DEBUG,
+    }
+
+
+@app.post("/debug/context")
+async def debug_context(request: Request):
+    body = await request.json()
+    q = body.get("question", "")
+    ctx = await get_rag_context(q)
+    return {
+        "question": q,
+        "context_length": len(ctx),
+        "context_preview": ctx[:1000],
+    }
+

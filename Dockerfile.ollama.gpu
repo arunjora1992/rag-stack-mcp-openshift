@@ -1,0 +1,21 @@
+# Use NVIDIA CUDA base image
+FROM nvidia/cuda:12.2.0-base-ubuntu22.04
+
+# Install dependencies
+RUN apt-get update && apt-get install -y curl ca-certificates && rm -rf /var/lib/apt/lists/*
+
+# Install Ollama binary
+RUN curl -fsSL https://ollama.com/install.sh | bash
+
+# Pull models at build time (optional but recommended)
+RUN ollama serve & \
+    sleep 5 && \
+    ollama pull mistral:7b && \
+    ollama pull nomic-embed-text && \
+    pkill ollama || true
+
+# Expose port
+EXPOSE 11434
+
+# Start Ollama service on container boot
+CMD ["ollama", "serve"]

@@ -1,0 +1,22 @@
+IP Address,Hostname,ILO IP,Serial Number,RACK,vCPU(2.5 ratio),RAM
+172.26.54.12,rhevhost-bss01.vodafoneidea.in,172.26.54.36,USE729D1CF,3,110,644
+172.26.54.13,rhevhost-bss02.vodafoneidea.in,172.26.54.37,USE729D1BL,3,110,644
+172.26.54.4,rhevhost-bss10.vodafoneidea.in,172.26.54.28,USE729D1AX,3,110,644
+172.26.54.154,rhevhost-bss11.vodafoneidea.in,172.26.54.29,CZ3807KKWV,3,110,515
+172.26.54.11,rhevhost-bss12.vodafoneidea.in,172.26.54.35,USE729D1C6,3,110,644
+172.26.54.155,rhevhost-bss15.vodafoneidea.in,172.26.54.34,USE729D1CW,3,110,515
+172.26.54.18,rhevhost-bss08.vodafoneidea.in,172.26.54.30,USE729D1E2,3,110,644
+172.26.54.173,rhevhost-bss03.vodafoneidea.in,172.26.56.19,USE729D1A5,6,110,515
+172.26.54.174,rhevhost-bss04.vodafoneidea.in,172.26.56.20,USE729D1CY,6,110,515
+172.26.54.51,rhevhost-bss05.vodafoneidea.in,172.26.56.21,USE729D16S,6,110,515
+172.26.54.175,rhevhost-bss06.vodafoneidea.in,172.26.56.22,USE729D182,6,110,515
+172.26.54.39,rhevhost-bss07.vodafoneidea.in,172.26.56.23,USE729D1A0,6,110,515
+172.26.54.14,rhevhost-bss09.vodafoneidea.in,172.26.56.27,USE729D1BE,6,110,515
+172.26.54.26,rhevhost-bss13.vodafoneidea.in,172.26.54.17,USE729D1DJ,5,110,515
+,,,Total,14 Hosts,1540,7855
+,,,,,,
+,,,VM allocation Sizing,,843,6200
+,,,,,,
+,,VM based,New Hardware requirement,,7,10
+,,Host sizing Based,,,,
+,,,,,1120,7680
